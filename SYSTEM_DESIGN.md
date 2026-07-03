@@ -1,0 +1,14 @@
+# System Design
+
+CareFlow uses a small full-stack architecture: a Python HTTP API, SQLite database, background notification worker, and vanilla JavaScript frontend. The design focuses on the assignment risk areas rather than adding heavy framework code.
+
+Double-booking prevention starts at the database layer. `appointments` has a partial unique index on `(doctor_id, slot_start)` for active statuses: `booked` and `completed`. `appointment_holds` has a second partial unique index on `(doctor_id, slot_start)` for active `held` rows. Every hold, confirmation, cancellation, leave, and reschedule operation runs inside a `BEGIN IMMEDIATE` SQLite transaction. That write lock serializes competing booking attempts, while the unique indexes provide a final guard if two requests arrive at nearly the same time. Before creating a hold, the service expires old holds, verifies doctor working hours, checks leave days, and rejects conflicts.
+
+The slot hold mechanism separates intent from confirmation. A patient selects a doctor/date/slot, submits symptoms, and receives a five-minute hold. During that hold, the LLM pre-visit summary is generated and stored with urgency. The hold blocks the same slot for other users but does not create an appointment until confirmation. If confirmation happens after expiry, the API rejects it and the patient must choose a fresh slot. This is safer than directly booking from a stale UI slot grid.
+
+Doctor leave handling is conflict-aware. Admin leave creation is unique per doctor/date. When a leave is added, the transaction finds existing booked appointments on that date, changes them to `needs_reschedule`, records the reason, queues patient and doctor email notifications, and queues calendar deletion jobs. The appointment remains visible so patients and admins can track that it requires action instead of silently disappearing.
+
+Notifications use a durable `notification_jobs` table. Booking, reschedule, cancellation, leave conflict, visit completion, calendar changes, and medication reminders are all jobs. The worker processes due jobs, increments attempts, and applies exponential backoff up to a maximum attempt count. SMTP is optional; without credentials, email is written to a JSONL outbox for local review. Google Calendar is also optional; mock mode writes `.ics` files, while Google mode uses OAuth refresh tokens to create, update, and delete events. This lets the project run completely offline while still showing how production integrations plug in.
+
+LLM calls are isolated behind `LLMClient`. If credentials are missing, the network fails, or the provider returns unusable data, the booking/visit flow continues with deterministic fallback summaries and urgency detection. The user experience stays reliable, and the database still stores a useful summary for doctors and patients.
+

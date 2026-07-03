@@ -1,0 +1,13 @@
+.env
+__pycache__/
+*.pyc
+.pytest_cache/
+data/
+dist/
+build/
+.next/
+out/
+node_modules/
+.vscode/
+.idea/
+
